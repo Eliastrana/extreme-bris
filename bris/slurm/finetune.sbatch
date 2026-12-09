@@ -145,6 +145,13 @@ if [[ -n "$CONFIG_OVERSAMPLE" ]]; then
     export XBRIS_OVERSAMPLE="$CONFIG_OVERSAMPLE"
     echo "=== oversample: $XBRIS_OVERSAMPLE ($(sha256sum "$XBRIS_OVERSAMPLE" | cut -c1-16))"
 fi
+# Each member's forward recomputed in the backward pass instead of stored
+# (xbris.patches, XBRIS_CHECKPOINT_MEMBERS), for rollout. An arm that needs it
+# says so in a "# checkpoint-members: 1" line; the environment can still turn
+# it on for a probe.
+CONFIG_RECOMPUTE="$(grep -m1 -E '^# checkpoint-members:' "$CONFIG" | awk '{print $3}')"
+export XBRIS_CHECKPOINT_MEMBERS="${XBRIS_CHECKPOINT_MEMBERS:-${CONFIG_RECOMPUTE:-0}}"
+echo "=== recompute members: $XBRIS_CHECKPOINT_MEMBERS"
 echo "=== chunks  : $ANEMOI_INFERENCE_NUM_CHUNKS outside training, mappers $ANEMOI_INFERENCE_NUM_CHUNKS_MAPPER"
 
 # Units, before anything expensive. The MEPS recipe renames

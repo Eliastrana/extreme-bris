@@ -1,0 +1,33 @@
+# tail-mm: none   (read by finetune.sbatch)
+# base-seed: 20260909   (read by finetune.sbatch; the parent's seed)
+# checkpoint-members: 0   (read by finetune.sbatch; xbris.patches XBRIS_CHECKPOINT_MEMBERS)
+# CONTROLFFT2000 CONTINUED AT ROLLOUT 1: THE SAME 500 STEPS WITHOUT ROLLOUT, TO TELL ROLLOUT FROM MORE STEPS (EXPLORATORY).
+#
+#   sbatch bris/slurm/finetune.sbatch finetune_spectral_continue1
+#   scripts/diff_configs.py finetune_spectral finetune_spectral_continue1
+#
+# Scored by evaluation/rollout4_plan.json. The weights of controlfft2000 at step 2 000
+# are continued for 500 steps; nothing else of the parent changes. The learning
+# rate starts where the parent's own cosine schedule (3.75e-6 to 3.75e-7 over
+# 3 000 steps) stood at step 2 000, so the continuation does not jump, and
+# falls to the same floor over the 500 steps.
+
+defaults:
+- finetune_spectral
+- _self_
+
+hardware:
+  files:
+    warm_start: /home/eliastra/bris-models/controlfft2000/controlfft2000-step002000_training.ckpt
+
+training:
+  max_steps: 500
+  lr:
+    rate: 1.22e-6
+    iterations: 500
+    min: 3.75e-7
+    warmup: 0
+  rollout:
+    start: 1
+    epoch_increment: 0
+    max: 1

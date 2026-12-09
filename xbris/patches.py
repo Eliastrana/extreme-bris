@@ -38,6 +38,24 @@ never stored activations; it was the size of one member-stacked forward pass.
 XBRIS_SEQUENTIAL_MEMBERS=0 turns the patch off, for measuring what it costs.
 Whatever is chosen, choose it for both arms.
 
+EACH MEMBER'S FORWARD CAN BE RECOMPUTED INSTEAD OF STORED (XBRIS_CHECKPOINT_MEMBERS).
+
+With rollout, the loss of step k reaches back through every earlier step, so
+everything each member's forward pass keeps for the backward pass is kept for
+every step at once. anemoi checkpoints inside the mappers, but what goes into
+those checkpoints is still stored, and it includes full-grid tensors of 1024
+channels. Rollout 2 with three members ran out of memory on a 140 GB H200 by
+5.2 GB (probes 1531027 and 1531028, evaluation/rollout4_plan.json).
+
+With XBRIS_CHECKPOINT_MEMBERS=1 the one-member forward above is itself run
+under torch.utils.checkpoint(use_reentrant=False, preserve_rng_state=True).
+Only its inputs are stored; the backward pass runs that member's forward
+again and differentiates it there. The RNG state is restored first, so the
+noise the ensemble model injects is drawn again with the same values and the
+recomputed forward is the same forward. It costs one more forward pass per
+member and step. scripts/check_member_checkpoint.py compares loss and
+gradients with and without it.
+
 TRAINING STATES CAN BE DRAWN WITH WEIGHTS (XBRIS_OVERSAMPLE).
 
 anemoi draws each epoch's training samples as one permutation of every valid
@@ -66,6 +84,7 @@ _APPLIED: list[str] = []
 def ensemble_members_one_at_a_time() -> str:
     """Run AnemoiEnsModelEncProcDec.forward once per member and join the results."""
     import torch
+    import torch.utils.checkpoint
     from anemoi.models.models import ens_encoder_processor_decoder as module
 
     cls = getattr(module, "AnemoiEnsModelEncProcDec", None)
@@ -85,15 +104,20 @@ def ensemble_members_one_at_a_time() -> str:
         # (batch, ensemble, grid, vars). See the module docstring for why this
         # is exact.
         members = x.shape[2]
-        if members <= 1:
-            return original(self, x, fcstep=fcstep, model_comm_group=model_comm_group,
+        recompute = os.environ.get("XBRIS_CHECKPOINT_MEMBERS", "0") == "1" and torch.is_grad_enabled()
+
+        def one(xi):
+            if recompute:
+                return torch.utils.checkpoint.checkpoint(
+                    lambda t: original(self, t, fcstep=fcstep, model_comm_group=model_comm_group,
+                                       grid_shard_shapes=grid_shard_shapes, **kwargs),
+                    xi, use_reentrant=False, preserve_rng_state=True)
+            return original(self, xi, fcstep=fcstep, model_comm_group=model_comm_group,
                             grid_shard_shapes=grid_shard_shapes, **kwargs)
-        outputs = [
-            original(self, x[:, :, i:i + 1], fcstep=fcstep, model_comm_group=model_comm_group,
-                     grid_shard_shapes=grid_shard_shapes, **kwargs)
-            for i in range(members)
-        ]
-        return torch.cat(outputs, dim=1)
+
+        if members <= 1:
+            return one(x)
+        return torch.cat([one(x[:, :, i:i + 1]) for i in range(members)], dim=1)
 
     forward._xbris_sequential = True
     forward.__wrapped__ = original
@@ -196,6 +220,8 @@ def apply() -> list[str]:
         print(f"xbris: {'; '.join(_APPLIED)}", file=sys.stderr)
     else:
         print("xbris: sequential ensemble members OFF", file=sys.stderr)
+    if os.environ.get("XBRIS_CHECKPOINT_MEMBERS", "0") == "1":
+        print("xbris: each member's forward recomputed in the backward pass (XBRIS_CHECKPOINT_MEMBERS=1)", file=sys.stderr)
     if oversample_from_env():
         print(f"xbris: training states drawn by weight from {os.environ['XBRIS_OVERSAMPLE']}", file=sys.stderr)
     return list(_APPLIED)

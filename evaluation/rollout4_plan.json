@@ -1,0 +1,64 @@
+{
+ "schema_version": 1,
+ "frozen_at": null,
+ "status": "DRAFT, not frozen. To be frozen, with its SHA-256 in the commit, before any of its runs is trained and before any forecast of them exists. The engineering steps below (patch, exactness check, memory probe) may run before the freeze; nothing from them is a result.",
+ "title": "Rollout fine-tuning: does training over four six-hour steps improve the raw forecast, and keep the heavy-rain gain past 36 h?",
+ "origin": "Every fine-tune so far is trained on one six-hour step, while Bris was trained over several. The heavy-rain gain of the tail term is largest at +12 to +18 h and gone by +36 h, and in the long-lead run Pavo without the spectral term drifted on all precipitation from +12 to +60 h. evaluation/rollout_plan.json (frozen 2026-11-19) asked the same question with rollout 2 from scratch, but its memory probes 1531027 and 1531028 ran out of memory (135 of 140 GB on an H200, 5.2 GB short, in the decoder's mapper), and its full runs were cancelled before they started; it is superseded by this plan and none of its runs exists. Since then the half-dose plan (evaluation/half_dose_plan.json) was negative in the raw six-hour forecast, and an exploratory Murphy decomposition (scripts/brier_decomposition.py, 2026-12-09) showed that the tail term's raw loss over 20 mm per 6 h is reliability, while its gain in resolution there is small (at most -0.7 % with fifteen members). The control arm with the spectral term is the best model in the raw six-hour forecast over 10 mm. This plan therefore asks whether rollout training improves the raw forecast of both arms, which is the measure MET Norway applies, rather than whether it rescues the tail term.",
+ "engineering": {
+  "patch": "xbris/patches.py gains checkpoint_each_member, switched on by XBRIS_CHECKPOINT_MEMBERS=1: the existing one-member-at-a-time forward is wrapped in torch.utils.checkpoint.checkpoint(use_reentrant=False, preserve_rng_state=True), so each member's activations in each rollout step are recomputed in the backward pass instead of stored. The ensemble noise is drawn again from the preserved RNG state, so the recomputed forward is the same forward.",
+  "exactness_check": "before any probe: one batch of finetune_spectral at rollout 1, step 0, from the same weights and seed, with and without the patch; the loss must agree to 1e-6 relative and the gradients of every parameter to 1e-4 relative (bf16). If they do not agree, the patch is not used and this plan is amended before any run.",
+  "memory_probe": "finetune_spectral_rollout4 and finetune_tail_c_spectral_rollout4 with training.max_steps=2 dataloader.limit_batches.training=2 dataloader.limit_batches.validation=1 on an H200, peak memory and seconds per step recorded in ~/bris-runs/rollout4/probe.txt. A probe is not a result. If rollout 4 does not fit or a step takes more than 240 s, the rollout length is set to 3, then 2, by an amendment written before any full run, which says why.",
+  "steps_per_rollout": "anemoi-training 0.5.1, AnemoiEnsForecaster.rollout_step (forecaster/ensforecaster.py): the loss is summed over the rollout steps, each step's input is the previous step's forecast, and gradients flow through all of them."
+ },
+ "models": {
+  "controlfft2000r4": "bris/train/finetune_spectral_rollout4.yaml, warm start from ~/bris-models/controlfft2000/controlfft2000-step002000_inference.ckpt, seed 20260909",
+  "controlfft2000s2r4": "the same from controlfft2000s2, seed 20261003",
+  "controlfft2000s3r4": "the same from controlfft2000s3, seed 20261024",
+  "tailCfft2000r4": "bris/train/finetune_tail_c_spectral_rollout4.yaml, warm start from tailCfft2000 at step 2000, seed 20260909",
+  "tailCfft2000s2r4": "the same from tailCfft2000s2, seed 20261003",
+  "tailCfft2000s3r4": "the same from tailCfft2000s3, seed 20261024",
+  "controlfft2000r1x": "exploratory: controlfft2000 continued for the same 500 steps at rollout 1 with the same learning rate, so that the effect of rollout can be told from the effect of 500 more steps, on seed 1 only",
+  "parents": "controlfft2000, controlfft2000s2, controlfft2000s3, tailCfft2000, tailCfft2000s2, tailCfft2000s3, as already trained; forecast again to +60 h for this plan"
+ },
+ "training": {
+  "what": "each parent's weights continued for 500 optimizer steps at rollout 4 (24 h), everything else as in the parent's config: data, loss and its weights, three members, batch, the parent's seed. Weights only are loaded (no optimizer state), as every fine-tune so far starts from Bris.",
+  "learning_rate": "cosine from 1.22e-6 to 3.75e-7 over the 500 steps, no warm-up: 1.22e-6 is where the parents' own schedule (3.75e-6 to 3.75e-7 over 3000 steps) stood at step 2000, so the continuation does not jump.",
+  "where": "H200 (h200q), two runs at a time at most, XBRIS_CHECKPOINT_MEMBERS=1, --propagate=NONE. Estimated 180 s per step at rollout 4, about 25 h per run, about 150 H200-hours for the six. A run lost to the node is restarted from its last checkpoint; a run that does not reach step 500 is reported missing and its pair dropped, with the count stated.",
+  "step_used": "step 500 of each continuation, chosen now, not after looking."
+ },
+ "forecasts": "the thirteen models (six continuations, six parents, controlfft2000r1x): every second day from 2025-08-01 to 2026-09-06, 00 UTC, 4 members, BRIS_LEADTIMES=11 (+6 to +60 h), into ~/bris-runs/evaluation/<tag>-l60/. The parents are run again rather than reused so that every model comes from the same code and the same days; the existing long-lead controlfft2000 forecasts are compared with the new ones as a reproducibility check, not scored.",
+ "test": "Raw six-hour precipitation as in evaluation/half_dose_plan.json: scripts/paper_figures.py collect --interpolation nearest, six-hour gauge sums from Frost after the QC in paper_figures.py, the strict common cases of all thirteen models, no calibration of any kind. paper_figures.py collect and scripts/seed_contrast.py --six-hour are extended to leads up to +60 h (a --leads option; the default stays 6 to 36 h) and committed before any forecast of this plan is scored.",
+ "primary_endpoint": {
+  "measure": "raw Brier score for more than 10 mm per 6 h, leads 6 to 60 h pooled, the mean over the six pairs (each rollout continuation minus its own parent), taken case by case before the bootstrap",
+  "why_10_mm": "the threshold where the control arm is the best raw model and where the tail term's gain fades with lead; over 20 mm at leads past 36 h there are too few events for a six-pair contrast to be measured",
+  "uncertainty": "paired block bootstrap over initialisation dates, seven-day blocks, 5000 replicates, scripts/seed_contrast.py --six-hour",
+  "positive_if": "the upper 95 percent bound is below 0",
+  "negative_if": "the lower 95 percent bound is above 0",
+  "otherwise": "inconclusive"
+ },
+ "key_secondary": [
+  {
+   "measure": "the same, mean over the three control-arm pairs only (controlfft2000*r4 minus controlfft2000*): whether rollout improves the best raw model",
+   "uncertainty": "as the primary"
+  },
+  {
+   "measure": "raw Brier over 20 mm per 6 h, leads 6 to 36 h, mean over seeds of tailCfft2000*r4 minus controlfft2000*r4: whether the tail term pays in the raw forecast after rollout, the measure of the half-dose plan",
+   "uncertainty": "as the primary"
+  },
+  {
+   "measure": "fair CRPS of all six-hour precipitation at +60 h, mean over the six pairs, rollout minus parent: whether rollout stops the drift",
+   "uncertainty": "as the primary"
+  }
+ ],
+ "registered_expectation": "The primary endpoint is positive, and the improvement is larger at +42 to +60 h than at +6 to +18 h. The tail term stays worse than the control arm in the raw forecast over 20 mm after rollout. Reported whichever way it goes.",
+ "secondary_reported": [
+  "every pair on its own, raw Brier per 6 h at 1, 5, 10, 15 and 20 mm, leads pooled and lead by lead from +6 to +60 h",
+  "frequency bias per 6 h for every model, lead by lead",
+  "the Murphy decomposition (scripts/brier_decomposition.py) of every pair at 10 and 20 mm, reliability and resolution separately",
+  "controlfft2000r4 minus controlfft2000r1x, as the share of the change that is rollout and not more steps (exploratory, one seed)",
+  "calibrated Brier per day at +30 h and +54 h over 20 mm, as a measure of ranking only",
+  "2 m temperature and 10 m wind against Frost with scripts/general_skill.py, leads 6 to 60 h (exploratory)"
+ ],
+ "decision": "If the primary endpoint is positive, the control-arm continuation is run with sixteen members on the 160 days of evaluation/bris_m16_plan.json and set against MEPS with fifteen members, raw, per 6 h, as the candidate for MET Norway; if the second key secondary is also positive, the tail-term continuation goes in that run as well. If the primary is inconclusive or negative, rollout at this length and step count is not the lever for the raw forecast, and the thesis reports the one-step fine-tune as it is.",
+ "not_claimed": "Rollout 4 continued for 500 steps from one-step fine-tunes, not training with rollout from the start, and not rollout 6 as Bris was trained. One test year, every second day, four members. Without the rollout-1 continuation on more than one seed, a positive primary shows that continued training at rollout 4 improves the raw forecast, not that rollout alone does."
+}
