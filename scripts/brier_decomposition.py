@@ -77,15 +77,21 @@ def main() -> int:
     ap.add_argument("--cases", nargs="+", required=True)
     ap.add_argument("--obs-dir", type=Path, required=True)
     ap.add_argument("--pair", action="append", default=[], metavar="A:B")
+    ap.add_argument("--members", type=int, default=None, help="use only this many members per model")
+    ap.add_argument("--first", type=int, default=0, help="the first member used with --members")
     ap.add_argument("--replicates", type=int, default=2000)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
     ens, obs, dates, lead = six_hour_cases(args.cases, args.obs_dir)
+    if args.members:
+        ens = {l: e[:, args.first:args.first + args.members] for l, e in ens.items()}
+        if any(e.shape[1] != args.members for e in ens.values()):
+            raise SystemExit(f"not {args.members} members from member {args.first} in every model")
     m = next(iter(ens.values())).shape[1]
     levels = np.arange(m + 1) / m
     pairs = [tuple(p.split(":", 1)) for p in args.pair]
-    out = {"exploratory": True, "cases": int(obs.size), "members": int(m), "thresholds": {}}
+    out = {"exploratory": True, "cases": int(obs.size), "members": int(m), "first_member": args.first, "thresholds": {}}
     for t in THRESHOLDS:
         event = (obs > t).astype("float64")
         row = {"observed_frequency": float(event.mean()), "models": {}, "pairs": {}}
