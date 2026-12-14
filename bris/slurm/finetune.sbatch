@@ -189,8 +189,12 @@ echo "=== gpus    : $NGPU allocated"
 # while the config said two is a mismatch nothing catches until Lightning
 # tries to address a GPU it was never given.
 #
-# num_gpus_per_model stays at one: the ensemble is split across cards, the
-# model is not sharded.
+# num_gpus_per_model is one unless XBRIS_GPUS_PER_MODEL says otherwise: by
+# default the ensemble is split across cards and the model is not sharded.
+# With XBRIS_GPUS_PER_MODEL=2 each member's grid is split over two cards
+# (anemoi model sharding), which halves what each card stores per rollout step.
+GPUS_PER_MODEL="${XBRIS_GPUS_PER_MODEL:-1}"
+echo "=== gpus per model: $GPUS_PER_MODEL"
 OUT_DIR="$HOME/bris-runs/train/$CONFIG_NAME"
 mkdir -p "$OUT_DIR"
 cd "$OUT_DIR" || exit 1
@@ -200,11 +204,20 @@ start=$(date +%s)
 # xbris.patches applied first, so ensemble members run through the model one at
 # a time. Both arms go through here, so both get the same patches.
 export XBRIS_SEQUENTIAL_MEMBERS="${XBRIS_SEQUENTIAL_MEMBERS:-1}"
-"$VENV/bin/python" "$REPO_DIR/scripts/anemoi_train.py" train \
+# More than one card: one task per card through srun, so Lightning reads the
+# ranks from Slurm instead of re-launching the script itself (which it cannot,
+# since the entry point renames itself). Submit with --ntasks-per-node equal
+# to the number of cards.
+LAUNCH=()
+if [[ "$NGPU" -gt 1 ]]; then
+    LAUNCH=(srun --ntasks="$NGPU" --ntasks-per-node="$NGPU" --kill-on-bad-exit=1)
+fi
+echo "=== launch  : ${LAUNCH[*]:-direct}"
+"${LAUNCH[@]}" "$VENV/bin/python" "$REPO_DIR/scripts/anemoi_train.py" train \
     --config-dir "$CONFIG_DIR" --config-name "$CONFIG_NAME" \
     hardware.num_gpus_per_node="$NGPU" \
     hardware.num_gpus_per_ensemble="$NGPU" \
-    hardware.num_gpus_per_model=1 \
+    hardware.num_gpus_per_model="$GPUS_PER_MODEL" \
     "${EXTRA[@]}"
 rc=$?
 elapsed=$(( $(date +%s) - start ))
