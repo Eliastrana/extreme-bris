@@ -15,7 +15,19 @@
   "six_hour": "nearest cell, leads 6 to 36 h pooled, 4 members, strict common cases of all ten models, as the half-dose plan (scripts/seed_contrast.py six_hour_cases); the baseline is collected with scripts/paper_figures.py collect the same way",
   "daily": "gauge 06-06 UTC total at +30 h, nearest cell, 4 members, strict common cases of all ten models, as scripts/hits_and_calibration.py collects them; test year 2025-08-01 to 2026-09-06"
  },
- "thresholds": {"six_hour": [1, 5, 10, 20], "daily": [10, 20, 50]},
+ "thresholds": {
+  "six_hour": [
+   1,
+   5,
+   10,
+   20
+  ],
+  "daily": [
+   10,
+   20,
+   50
+  ]
+ },
  "step_5_honesty_check": "Per model and threshold: raw Brier; isotonic calibration fitted on all cases and applied to them (in-sample, an upper bound on what calibration can do); month-out (each calendar month calibrated with a map fitted on the other months, the calibration used so far); week-out. The gain of each is raw minus calibrated, in percent of raw. Read: if month-out keeps most of the in-sample gain for every model, the calibrated results so far are not an artefact of fitting on the test year; if the fine-tuned models lose more of it than plain Bris, their calibrated advantage is partly overfitting and is reported as such.",
  "step_1_decomposition": "Per model and threshold: Murphy decomposition on the m + 1 probability levels, BS = reliability - resolution + uncertainty, and ROC area. Contrasts against plain Bris, each as the mean over the three seeds of a recipe minus the baseline, with a paired seven-day block bootstrap over initialisation dates (5000 replicates): reliability, resolution, raw Brier, month-out calibrated Brier, and the gap (raw minus month-out). Read: the hypothesis is supported where the fine-tuned recipe has higher resolution than the baseline (interval below zero for minus resolution), and where its gap tracks its reliability term (gap within 25 % of reliability for each model).",
  "later_steps_not_run_now": [
@@ -23,5 +35,6 @@
   "reliability diagrams per model",
   "where: lead time, season, region and height"
  ],
- "code": "scripts/calibration_gap.py, committed before it is run on these cases"
+ "code": "scripts/calibration_gap.py, committed before it is run on these cases",
+ "step_members": "Added 2026-12-14, after steps 5 and 1 and before this step is computed. Steps 5 and 1 suggested that the fine-tuned models' larger calibration gain comes from four members: the lowest non-zero probability is 25 %, too high for rare events for every model, and the less dry a model is, the more often it issues it. Test on the 16-member forecasts of evaluation/bris_m16_plan.json (160 days, every second day of the test year): bris-m16 (plain Bris), controlfft2000-m16 and tailCfft2000-m16, the same days, cases and gauges for all three, six-hour cases from ~/bris-runs/paper-figures-m15n (nearest cell, leads 6 to 36 h) and daily cases at +30 h collected the same way as step 1. Each analysis runs with all 16 members and with four disjoint sets of 4 (members 0-3, 4-7, 8-11, 12-15), the 4-member numbers reported as the mean over the four sets. Contrasts: each fine-tuned model minus bris-m16. Read: the explanation is supported if, going from 4 to 16 members, (a) the calibration gain falls for the fine-tuned models, (b) the difference in calibration gain between them and plain Bris shrinks, and (c) their raw Brier against plain Bris improves at 10 and 20 mm per 6 h."
 }

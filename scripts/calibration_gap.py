@@ -63,6 +63,8 @@ def main() -> int:
     ap.add_argument("--obs-dir", type=Path, help="gauges, for --six-hour")
     ap.add_argument("--reference", required=True)
     ap.add_argument("--group", action="append", default=[], metavar="NAME=A,B,C")
+    ap.add_argument("--members", type=int, default=None, help="use only this many members per model")
+    ap.add_argument("--first", type=int, default=0, help="the first member used with --members")
     ap.add_argument("--replicates", type=int, default=5000)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -78,6 +80,10 @@ def main() -> int:
         ens, obs, dates = load_daily(args.daily)
         thresholds, kind = DAILY_THRESHOLDS, "daily"
 
+    if args.members:
+        ens = {l: e[:, args.first:args.first + args.members] for l, e in ens.items()}
+        if any(e.shape[1] != args.members for e in ens.values()):
+            raise SystemExit(f"not {args.members} members from member {args.first} in every model")
     groups = {}
     for g in args.group:
         name, members = g.split("=", 1)
@@ -94,7 +100,7 @@ def main() -> int:
           f"{np.unique(dates).size} initialisation dates")
 
     out = {"exploratory": True, "plan": "evaluation/calibration_gap_plan.json", "kind": kind,
-           "cases": int(obs.size), "members": int(m), "reference": args.reference, "groups": groups,
+           "cases": int(obs.size), "members": int(m), "first_member": args.first, "reference": args.reference, "groups": groups,
            "thresholds": {}}
     for t in thresholds:
         event = (obs > t).astype("float64")
