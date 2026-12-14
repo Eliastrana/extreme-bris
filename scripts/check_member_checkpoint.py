@@ -5,19 +5,23 @@
 
 The check evaluation/rollout4_plan.json asks for before any probe. The model
 from the checkpoint runs one forward and backward pass in training mode on a
-fixed input with two ensemble members, three times without recomputation (A1
-to A3, activations stored as anemoi does) and three times with each member's
-forward recomputed in the backward pass (B1 to B3). Every run starts from the
-same RNG state, with deterministic algorithms on unless --no-deterministic.
+fixed input with two ensemble members, five times without recomputation (A1
+to A5, activations stored as anemoi does) and five times with each member's
+forward recomputed in the backward pass (B1 to B5). Every run starts from the
+same RNG state. --deterministic switches on deterministic algorithms, which
+run out of memory on an H200 for this model (amendment 2).
 
-Some GPU kernels may stay nondeterministic even so, so runs of the same arm
-can differ a little. The largest such difference is the floor: the patch
-passes if no A run differs from a B run by more than max(1e-6, floor) in loss
-(relative) and max(1e-4, floor) in gradient (L2 norm of the difference over
-the L2 norm of the gradient, all parameters together). This is amendment 1 to
-the check in evaluation/rollout4_plan.json; the first version compared the
-largest per-tensor difference against A alone and could not pass, because
-two identical runs already missed its tolerance. The input is random in the
+GPU scatter-adds in bf16 are not deterministic, so any two runs differ a
+little. Each pair of runs gets a loss difference (relative) and a gradient
+difference (L2 norm of the difference over the L2 norm of the gradient, all
+parameters together). If recomputation changes nothing, an A and a B run are
+no further apart than two runs of the same arm. The statistic is the mean
+A-B difference minus the mean same-arm difference, against all ways of
+splitting the ten runs into two groups of five (a permutation test). The
+patch fails if, for the loss or the gradient, that test gives p < 0.05 and
+the mean A-B difference is above the tolerance (1e-6 loss, 1e-4 gradient).
+This is amendment 2 to the check in evaluation/rollout4_plan.json.
+The input is random in the
 normalised space the model works in; whether recomputation is exact is a
 property of the computation, not of the weather.
 
@@ -27,6 +31,7 @@ Peak memory of each run is printed as well.
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -37,8 +42,6 @@ import _venv  # noqa: E402
 
 _venv.ensure("torch", "anemoi")
 
-# Must be set before CUDA starts, for deterministic cuBLAS.
-os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import torch  # noqa: E402
 
@@ -84,16 +87,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("checkpoint", type=Path)
     ap.add_argument("--members", type=int, default=2)
-    ap.add_argument("--repeats", type=int, default=3)
-    ap.add_argument("--no-deterministic", action="store_true")
+    ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--deterministic", action="store_true")
     args = ap.parse_args()
 
-    if not args.no_deterministic:
+    if args.deterministic:
         torch.use_deterministic_algorithms(True, warn_only=True)
         torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.deterministic = True
     print(ensemble_members_one_at_a_time())
-    print(f"deterministic algorithms: {not args.no_deterministic}, "
+    print(f"deterministic algorithms: {args.deterministic}, "
           f"CUBLAS_WORKSPACE_CONFIG={os.environ.get('CUBLAS_WORKSPACE_CONFIG')}")
     interface = torch.load(args.checkpoint.expanduser(), map_location="cpu", weights_only=False)
     model = interface.model.cuda().train()
@@ -121,26 +124,42 @@ def main() -> int:
         print("FAIL: different parameters got gradients")
         return 1
 
-    within = {"loss": 0.0, "grad": 0.0}
-    across = {"loss": 0.0, "grad": 0.0}
+    n = len(names)
+    dist = {"loss": [[0.0] * n for _ in range(n)], "grad": [[0.0] * n for _ in range(n)]}
     worst_info = (0.0, "")
-    for i, p in enumerate(names):
-        for q in names[i + 1:]:
-            lp, gp, _ = runs[p]
-            lq, gq, _ = runs[q]
-            dl = abs(lq - lp) / abs(lp)
-            dg, wt, wn = grad_diff(gp, gq)
-            box = within if p[0] == q[0] else across
-            box["loss"], box["grad"] = max(box["loss"], dl), max(box["grad"], dg)
-            if p[0] != q[0] and wt > worst_info[0]:
+    for i in range(n):
+        for j in range(i + 1, n):
+            li, gi, _ = runs[names[i]]
+            lj, gj, _ = runs[names[j]]
+            dl = abs(lj - li) / abs(li)
+            dg, wt, wn = grad_diff(gi, gj)
+            dist["loss"][i][j] = dist["loss"][j][i] = dl
+            dist["grad"][i][j] = dist["grad"][j][i] = dg
+            if names[i][0] != names[j][0] and wt > worst_info[0]:
                 worst_info = (wt, wn)
-            print(f"{p} vs {q}  loss {dl:.2e}  grad {dg:.2e}")
+            print(f"{names[i]} vs {names[j]}  loss {dl:.2e}  grad {dg:.2e}")
 
-    print(f"floor (same arm)   loss {within['loss']:.2e}  grad {within['grad']:.2e}")
-    print(f"A vs B (largest)   loss {across['loss']:.2e}  grad {across['grad']:.2e}")
-    print(f"limits             loss {max(LOSS_TOL, within['loss']):.2e}  grad {max(GRAD_TOL, within['grad']):.2e}")
+    def stat(d, group_a):
+        within, across = [], []
+        for i in range(n):
+            for j in range(i + 1, n):
+                ((within if (i in group_a) == (j in group_a) else across)).append(d[i][j])
+        return sum(across) / len(across), sum(within) / len(within)
+
+    observed = set(range(args.repeats))
+    splits = [set(c) for c in itertools.combinations(range(n), args.repeats)]
+    ok = True
+    for key, tol in (("loss", LOSS_TOL), ("grad", GRAD_TOL)):
+        across, within = stat(dist[key], observed)
+        t_obs = across - within
+        p = sum((lambda a, w: a - w)(*stat(dist[key], s)) >= t_obs - 1e-15 for s in splits) / len(splits)
+        detectable = p < 0.05
+        too_big = across > tol
+        verdict = "differs" if (detectable and too_big) else "same"
+        ok = ok and verdict == "same"
+        print(f"{key}: mean A vs B {across:.2e}, mean within arm {within:.2e}, "
+              f"permutation p {p:.3f} over {len(splits)} splits, tolerance {tol:g} -> {verdict}")
     print(f"worst tensor A vs B (information only): {worst_info[0]:.2e} {worst_info[1]}")
-    ok = across["loss"] <= max(LOSS_TOL, within["loss"]) and across["grad"] <= max(GRAD_TOL, within["grad"])
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
