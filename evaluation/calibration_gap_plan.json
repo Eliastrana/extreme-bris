@@ -1,0 +1,27 @@
+{
+ "schema_version": 1,
+ "frozen_at": "2026-12-14",
+ "status": "EXPLORATORY. Written before any of its numbers is computed, so that what is measured and how it is read is fixed in advance, but it tests no registered hypothesis and nothing from it is claimed as confirmed. Its findings can motivate a frozen plan; they do not replace one.",
+ "title": "Why does calibration recover so much more for the fine-tuned models than for plain Bris?",
+ "origin": "Raw, the fine-tuned models lose to or barely beat each other and plain Bris on heavy rain; after week- or month-out isotonic calibration the same models win clearly (for example the half dose: +4.2 % raw per 6 h, -2.3 % calibrated per day against the control arm). The exploratory decomposition of 2026-12-09 (scripts/brier_decomposition.py) showed for the tail term against the control arm that the raw loss is reliability and the gain is resolution. Plain Bris was not in it, and the size of the calibration gain has not been checked against how the calibration was fitted.",
+ "hypothesis_to_examine": "Calibration removes reliability and cannot add resolution. Fine-tuning raises resolution (the models rank wet cases better) while leaving or adding miscalibration; plain Bris has less resolution for calibration to reveal. If so, the raw-to-calibrated gap of each model is about its reliability term, and the fine-tuned models have both a larger reliability term and a larger resolution term than plain Bris.",
+ "models": {
+  "baseline": "plain Bris CRPS-FFT, ~/bris-runs/evaluation/baseline",
+  "controlfft2000, controlfft2000s2, controlfft2000s3": "control arm with the spectral term, three seeds",
+  "tailCfft2000, tailCfft2000s2, tailCfft2000s3": "Pavo with the spectral term, three seeds",
+  "tailCfft2000h, tailCfft2000hs2, tailCfft2000hs3": "half dose, three seeds"
+ },
+ "cases": {
+  "six_hour": "nearest cell, leads 6 to 36 h pooled, 4 members, strict common cases of all ten models, as the half-dose plan (scripts/seed_contrast.py six_hour_cases); the baseline is collected with scripts/paper_figures.py collect the same way",
+  "daily": "gauge 06-06 UTC total at +30 h, nearest cell, 4 members, strict common cases of all ten models, as scripts/hits_and_calibration.py collects them; test year 2025-08-01 to 2026-09-06"
+ },
+ "thresholds": {"six_hour": [1, 5, 10, 20], "daily": [10, 20, 50]},
+ "step_5_honesty_check": "Per model and threshold: raw Brier; isotonic calibration fitted on all cases and applied to them (in-sample, an upper bound on what calibration can do); month-out (each calendar month calibrated with a map fitted on the other months, the calibration used so far); week-out. The gain of each is raw minus calibrated, in percent of raw. Read: if month-out keeps most of the in-sample gain for every model, the calibrated results so far are not an artefact of fitting on the test year; if the fine-tuned models lose more of it than plain Bris, their calibrated advantage is partly overfitting and is reported as such.",
+ "step_1_decomposition": "Per model and threshold: Murphy decomposition on the m + 1 probability levels, BS = reliability - resolution + uncertainty, and ROC area. Contrasts against plain Bris, each as the mean over the three seeds of a recipe minus the baseline, with a paired seven-day block bootstrap over initialisation dates (5000 replicates): reliability, resolution, raw Brier, month-out calibrated Brier, and the gap (raw minus month-out). Read: the hypothesis is supported where the fine-tuned recipe has higher resolution than the baseline (interval below zero for minus resolution), and where its gap tracks its reliability term (gap within 25 % of reliability for each model).",
+ "later_steps_not_run_now": [
+  "what the reliability term is made of: frequency bias, overconfidence, four members (4 against 15 or 16 on the m16 forecasts) and grid cell against gauge",
+  "reliability diagrams per model",
+  "where: lead time, season, region and height"
+ ],
+ "code": "scripts/calibration_gap.py, committed before it is run on these cases"
+}
